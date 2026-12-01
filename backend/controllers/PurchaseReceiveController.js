@@ -208,15 +208,21 @@ const updateItemStock = async (itemIdValue, receivedQty, operation = 'add', item
       itemPlain.warehouseStocks.push(wsEntry);
     }
     
-    // Update stock values
+    // Update stock values - honour the operation like the item-group path does.
+    // (Previously this always ADDED, so a 'subtract' (e.g. received -> draft) added the stock again.)
+    // 'add' and 'adjust' add receivedQty ('adjust' passes a signed difference); 'subtract' removes it.
+    const applyOperation = (value) => {
+      const current = parseFloat(value) || 0;
+      return operation === 'subtract' ? Math.max(0, current - receivedQty) : current + receivedQty;
+    };
     const currentStock = parseFloat(wsEntry.stockOnHand) || 0;
-    wsEntry.stockOnHand = currentStock + receivedQty;
-    wsEntry.availableForSale = (parseFloat(wsEntry.availableForSale) || 0) + receivedQty;
-    wsEntry.physicalStockOnHand = (parseFloat(wsEntry.physicalStockOnHand) || 0) + receivedQty;
-    wsEntry.physicalAvailableForSale = (parseFloat(wsEntry.physicalAvailableForSale) || 0) + receivedQty;
+    wsEntry.stockOnHand = applyOperation(wsEntry.stockOnHand);
+    wsEntry.availableForSale = applyOperation(wsEntry.availableForSale);
+    wsEntry.physicalStockOnHand = applyOperation(wsEntry.physicalStockOnHand);
+    wsEntry.physicalAvailableForSale = applyOperation(wsEntry.physicalAvailableForSale);
     wsEntry.warehouse = defaultWarehouseName;
-    
-    console.log(`   📊 Stock update: ${currentStock} + ${receivedQty} = ${wsEntry.stockOnHand}`);
+
+    console.log(`   📊 Stock update (${operation}): ${currentStock} -> ${wsEntry.stockOnHand}`);
     
     // Update using $set to replace entire warehouseStocks array
     const updatedItem = await ShoeItem.findByIdAndUpdate(
@@ -1166,7 +1172,11 @@ export const updatePurchaseReceive = async (req, res) => {
     
     // Determine new status based on items
     let autoDetectedStatus = receiveData.status || oldStatus;
-    if (allFullyReceived && hasReceived) {
+    if (receiveData.status === "draft") {
+      // User clicked "Save as Draft": keep it a draft even if received quantities are filled in.
+      // Drafts never add stock (a received -> draft change reverses stock further below).
+      autoDetectedStatus = "draft";
+    } else if (allFullyReceived && hasReceived) {
       autoDetectedStatus = "received";
       console.log(`   📦 Auto-determined status: "received" (all items fully received)`);
     } else if (hasReceived && hasInTransit) {

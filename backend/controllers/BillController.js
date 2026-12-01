@@ -913,6 +913,20 @@ const syncItemPricesFromBill = async (items) => {
   }
 };
 
+// Bills only affect stock / vendor payables once they are posted ("open" or "completed").
+// A draft must never add or reduce stock.
+const isPostedBillStatus = (status) => status === "open" || status === "completed";
+
+// Whether this bill's stock + vendor balance are currently applied.
+// Bills saved before the stockApplied flag existed: open/completed were applied, and
+// drafts were applied too (older code added stock when a draft was saved), so treat
+// them as applied. Completing such a draft then won't add stock a second time, and
+// deleting or re-saving it as draft takes the stock back out.
+const billEffectsApplied = (bill) =>
+  typeof bill.stockApplied === "boolean"
+    ? bill.stockApplied
+    : isPostedBillStatus(bill.status) || bill.status === "draft";
+
 // Create a new bill
 export const createBill = async (req, res) => {
   try {
@@ -937,7 +951,10 @@ export const createBill = async (req, res) => {
     if (existingBill) {
       return res.status(409).json({ message: "Bill number already exists for this user" });
     }
-    
+
+    // Drafts never touch stock or vendor payables
+    billData.stockApplied = isPostedBillStatus(billData.status);
+
     const bill = await Bill.create(billData);
 
     // Sync item pricing back to ItemGroup and ShoeItem
@@ -1002,7 +1019,9 @@ export const createBill = async (req, res) => {
       })));
     }
     
-    if ((billData.status === "open" || billData.status === "completed" || billData.status === "draft") && hasItemsWithQuantity) {
+    // Only posted bills ("open"/"completed") add stock. Drafts must NOT add stock -
+    // stock is added once, when the draft is later saved as open/completed (see updateBill).
+    if (billData.stockApplied && hasItemsWithQuantity) {
       const sourceType = billData.sourceType || "direct";
       console.log(`   ✅ Status is "${billData.status}" and items with quantity > 0 found, proceeding...`);
       console.log(`   Source type: "${sourceType}"`);
@@ -1286,7 +1305,13 @@ export const updateBill = async (req, res) => {
     const oldFinalTotal = parseFloat(existingBill.finalTotal) || 0;
     const newFinalTotal = parseFloat(billData.finalTotal) || oldFinalTotal;
     const sourceType = billData.sourceType || existingBill.sourceType || "direct";
-    
+
+    // Is stock/vendor balance applied now, and should it be after this save?
+    // draft -> never applied; open/completed -> applied; any other status keeps what it had.
+    const wasApplied = billEffectsApplied(existingBill);
+    const willApply = newStatus === "draft" ? false : isPostedBillStatus(newStatus) ? true : wasApplied;
+    billData.stockApplied = willApply;
+
     // Determine target warehouse from billData.warehouse, existingBill.warehouse, user's email, or locCode
     // Admin email (officerootments@gmail.com) always uses "Warehouse" regardless of locCode
     const adminEmails = ['officerootments@gmail.com'];
@@ -1335,8 +1360,9 @@ export const updateBill = async (req, res) => {
     // IMPORTANT: Only add/reduce stock for Direct Bills
     // PO → Bill and PO → Receive → Bill should NOT affect stock
     
-    // If changing from "open" or "completed" to "draft", reverse stock and vendor balance
-    if ((oldStatus === "open" || oldStatus === "completed") && newStatus === "draft") {
+    // If stock was applied and the bill is going back to draft, reverse stock and vendor balance
+    // (also covers older drafts that had stock added by the previous code)
+    if (wasApplied && !willApply) {
       // Only reverse stock for Direct Bills
       if (sourceType === "direct" && existingBill.items && Array.isArray(existingBill.items)) {
         console.log(`📦 Reversing stock for Direct Bill (changing from open to draft)`);
@@ -1406,8 +1432,8 @@ export const updateBill = async (req, res) => {
       }
     }
     
-    // If changing from "draft" to "open" or "completed", process the bill (add stock and update vendor balance)
-    if (oldStatus === "draft" && (newStatus === "open" || newStatus === "completed")) {
+    // If stock was NOT applied yet (a draft) and the bill is now open/completed, add stock and vendor balance once
+    if (!wasApplied && willApply) {
       console.log(`\n📋 BILL STATUS CHANGE DETECTED: draft -> ${newStatus}`);
       console.log(`   Bill ID: ${id}`);
       console.log(`   Source Type: ${sourceType}`);
@@ -1498,8 +1524,8 @@ export const updateBill = async (req, res) => {
       console.log(`=== END BILL STATUS CHANGE ===\n`);
     }
     
-    // If status remains "open" or "completed" (or changes between them), handle item quantity changes
-    if ((oldStatus === "open" || oldStatus === "completed") && (newStatus === "open" || newStatus === "completed")) {
+    // If stock was already applied and stays applied, only adjust for item quantity / total changes
+    if (wasApplied && willApply) {
       // Adjust vendor balance if total changed
       if (oldFinalTotal !== newFinalTotal) {
       const difference = newFinalTotal - oldFinalTotal;
@@ -1518,8 +1544,9 @@ export const updateBill = async (req, res) => {
       // Handle stock changes if items changed (only for Direct Bills)
       if (sourceType === "direct") {
         const oldItems = existingBill.items || [];
-        const newItems = billData.items || [];
-        
+        // A status-only update (no items sent) means the items did not change
+        const newItems = Array.isArray(billData.items) ? billData.items : oldItems;
+
         console.log(`📦 Bill status remains "${newStatus}" - checking for item quantity changes...`);
         console.log(`   Old items count: ${oldItems.length}, New items count: ${newItems.length}`);
         
@@ -1699,8 +1726,9 @@ export const deleteBill = async (req, res) => {
       return res.status(404).json({ message: "Bill not found" });
     }
     
-    // If bill was "open" or "completed", reverse stock and vendor balance
-    if (bill.status === "open" || bill.status === "completed") {
+    // Reverse stock and vendor balance only if they were applied (drafts never apply them;
+    // older drafts that the previous code applied are reversed too)
+    if (billEffectsApplied(bill)) {
       const finalTotal = parseFloat(bill.finalTotal) || 0;
       const warehouseName = bill.warehouse?.trim() || "Warehouse";
       const sourceType = bill.sourceType || "direct";
@@ -1903,6 +1931,7 @@ export const convertPurchaseOrderToBill = async (req, res) => {
       userId: purchaseOrder.userId,
       locCode: purchaseOrder.locCode || "",
       status: "open", // Default to "open" when converting from PO
+      stockApplied: true, // vendor balance is applied below (no stock for PO bills)
       purchaseOrderId: purchaseOrderId,
       sourceType: "from_po",
     };
@@ -2148,6 +2177,7 @@ export const convertPurchaseReceiveToBill = async (req, res) => {
       userId: purchaseReceive.userId,
       locCode: purchaseReceive.locCode || "",
       status: "open", // Default to "open"
+      stockApplied: true, // vendor balance is applied below (stock was added at Receive)
       purchaseOrderId: purchaseReceive.purchaseOrderId,
       purchaseReceiveId: purchaseReceiveId,
       sourceType: "from_receive",

@@ -29,7 +29,8 @@ import {
     UserCog,
     KeyRound,
     Menu,
-    ChevronLeft
+    ChevronLeft,
+    ScanBarcode
 } from "lucide-react";
 import salesInventoryAccessConfig from "../config/salesInventoryAccess.json";
 
@@ -169,6 +170,7 @@ const Nav = () => {
         ] : []),
         { to: "/inventory/transfer-orders", label: "Transfer Orders", Icon: ArrowLeftRight },
         { to: "/inventory/store-orders", label: "Store Orders", Icon: ShoppingBasket },
+        { to: "/inventory/barcode-printing", label: "Barcode Printing", Icon: ScanBarcode },
         // Reorder Alerts and Inactive: NEVER visible to Store Admin or Cluster Admin
         ...(canAccessAdminRestrictedModules ? [
             { to: "/inventory/reorder-alerts", label: "Reorder Alerts", Icon: AlertTriangle },

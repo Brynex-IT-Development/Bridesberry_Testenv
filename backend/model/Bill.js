@@ -95,6 +95,11 @@ const billSchema = new mongoose.Schema(
     
     // Status
     status: { type: String, default: "draft" }, // "draft", "sent", "paid", "cancelled"
+
+    // true = this bill's stock (direct bills) and vendor payable have been applied.
+    // Drafts must never touch stock. No default on purpose: older bills don't have it,
+    // and the controller works it out from their status (see billEffectsApplied).
+    stockApplied: { type: Boolean },
   },
   { timestamps: true }
 );

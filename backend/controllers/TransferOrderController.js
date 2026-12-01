@@ -1645,6 +1645,27 @@ const getCurrentStock = async (itemIdValue, warehouseName, itemName = null, item
 };
 
 // Create a new transfer order
+// Whether this order's quantities are currently taken out of the source warehouse.
+// Orders saved before the sourceStockDeducted flag existed always had source stock
+// deducted (the old code deducted even for drafts), so treat them as deducted.
+const sourceStockHeld = (order) =>
+  typeof order.sourceStockDeducted === "boolean" ? order.sourceStockDeducted : true;
+
+// Order-independent fingerprint of items + quantities, to detect quantity edits
+const transferItemsSignature = (items = []) =>
+  JSON.stringify(
+    items
+      .map((item) => [
+        String(item?.itemId || ""),
+        String(item?.itemGroupId || ""),
+        String(item?.itemName || ""),
+        String(item?.itemSku || ""),
+        parseFloat(item?.quantity) || 0,
+      ])
+      .map((parts) => JSON.stringify(parts))
+      .sort()
+  );
+
 export const createTransferOrder = async (req, res) => {
   try {
     const transferData = req.body;
@@ -1801,29 +1822,33 @@ export const createTransferOrder = async (req, res) => {
       userId,
       createdBy: userId || createdBy,
       status: transferData.status || "draft",
+      // Drafts never touch stock; in_transit / transferred take it out of the source
+      sourceStockDeducted: (transferData.status || "draft") !== "draft",
       locCode: transferData.locCode || "",
       attachments: transferData.attachments || [],
     };
-    
+
     // Save to MongoDB
     const mongoOrder = await TransferOrder.create(transferOrderData);
     console.log(`✅ MongoDB transfer order created: ${transferOrderData.transferOrderNumber} (ID: ${mongoOrder._id})`);
     
     // Stock transfer logic:
-    // - draft / in_transit: Deduct from source immediately (stock is "in transit", not available)
+    // - draft: NO stock change (a draft must never increase or decrease stock)
+    // - in_transit: Deduct from source (stock is "in transit", not available)
     // - transferred: Full transfer (subtract source + add destination) for direct completion
     // - When receiving (in_transit -> transferred): Only add to destination (source already deducted)
-    
+
     if (mongoOrder.status === "transferred") {
       console.log(`📦 Transfer order created with status "transferred" - Transferring stock immediately`);
       const items = mongoOrder.items || [];
       await batchDeductSourceStock(items, transferData.sourceWarehouse);
       await batchAddDestinationStock(items, transferData.destinationWarehouse);
-    } else {
-      // draft or in_transit: deduct from source only
-      console.log(`📦 Transfer order created with status "${mongoOrder.status}" - Deducting stock from source warehouse`);
+    } else if (mongoOrder.status === "in_transit") {
+      console.log(`📦 Transfer order created with status "in_transit" - Deducting stock from source warehouse`);
       const items = mongoOrder.items || [];
       await batchDeductSourceStock(items, transferData.sourceWarehouse);
+    } else {
+      console.log(`📦 Transfer order saved as draft - stock not changed`);
     }
     
     res.status(201).json(mongoOrder);
@@ -2119,19 +2144,32 @@ export const updateTransferOrder = async (req, res) => {
     
     const oldStatus = mongoOrder.status;
     const newStatus = transferData.status || oldStatus;
-    
-    // If changing from draft/in_transit to transferred, only add to destination (source already deducted)
-    if ((oldStatus === "draft" || oldStatus === "in_transit") && newStatus === "transferred") {
-      const items = mongoOrder.items || [];
-      await batchAddDestinationStock(items, mongoOrder.destinationWarehouse);
+
+    // Keep the items the current stock was based on, then apply the edited items
+    const oldItems = (mongoOrder.items || []).map((item) => (item?.toObject ? item.toObject() : item));
+    if (Array.isArray(transferData.items)) {
+      mongoOrder.items = transferData.items;
+      // Recalculate totalQuantityTransferred when items are updated
+      mongoOrder.totalQuantityTransferred = transferData.items.reduce((sum, item) => {
+        return sum + (parseFloat(item.quantity) || 0);
+      }, 0);
     }
-    
-    // If changing from transferred back to draft/in_transit, only remove from destination (source stays deducted)
-    if (oldStatus === "transferred" && (newStatus === "draft" || newStatus === "in_transit")) {
-      const items = mongoOrder.items || [];
-      for (const item of items) {
+    const newItems = mongoOrder.items || [];
+    const itemsChanged = transferItemsSignature(oldItems) !== transferItemsSignature(newItems);
+
+    // Stock rules: draft = no stock change; in_transit = taken out of source;
+    // transferred = taken out of source + added to destination.
+    // Each side is changed only when needed, so stock is never added or removed twice.
+    const sourceHeld = sourceStockHeld(mongoOrder);
+    const sourceWanted = newStatus !== "draft";
+    const destHeld = oldStatus === "transferred";
+    const destWanted = newStatus === "transferred";
+
+    // 1. Undo what no longer applies, using the OLD items
+    if (destHeld && (!destWanted || itemsChanged)) {
+      for (const item of oldItems) {
         try {
-          // Remove from destination only
+          // Remove from destination
           await deductSourceStock(
             item.itemId,
             item.quantity,
@@ -2145,18 +2183,37 @@ export const updateTransferOrder = async (req, res) => {
         }
       }
     }
-    
+    if (sourceHeld && (!sourceWanted || itemsChanged)) {
+      for (const item of oldItems) {
+        try {
+          // Give the stock back to the source (e.g. order moved back to draft)
+          await restoreSourceStock(
+            item.itemId,
+            item.quantity,
+            mongoOrder.sourceWarehouse,
+            item.itemName,
+            item.itemGroupId,
+            item.itemSku
+          );
+        } catch (stockError) {
+          console.error(`Error restoring source stock for item ${item.itemName}:`, stockError);
+        }
+      }
+    }
+
+    // 2. Apply what is needed now, using the NEW items
+    if (sourceWanted && (!sourceHeld || itemsChanged)) {
+      await batchDeductSourceStock(newItems, mongoOrder.sourceWarehouse);
+    }
+    if (destWanted && (!destHeld || itemsChanged)) {
+      await batchAddDestinationStock(newItems, mongoOrder.destinationWarehouse);
+    }
+    mongoOrder.sourceStockDeducted = sourceWanted;
+
     // Update MongoDB order
     mongoOrder.status = newStatus;
     mongoOrder.reason = transferData.reason || mongoOrder.reason;
     mongoOrder.modifiedBy = userId || modifiedBy;
-    if (transferData.items) {
-      mongoOrder.items = transferData.items;
-      // Recalculate totalQuantityTransferred when items are updated
-      mongoOrder.totalQuantityTransferred = transferData.items.reduce((sum, item) => {
-        return sum + (parseFloat(item.quantity) || 0);
-      }, 0);
-    }
     if (transferData.attachments) mongoOrder.attachments = transferData.attachments;
     await mongoOrder.save();
     
@@ -2322,7 +2379,8 @@ export const deleteTransferOrder = async (req, res) => {
           console.error(`   ❌ Error reversing transfer stock for item ${item.itemName}:`, stockError);
         }
       }
-    } else if (transferOrder.status === "draft" || transferOrder.status === "in_transit") {
+    } else if (sourceStockHeld(transferOrder)) {
+      // in_transit (and older drafts) took stock out of the source; new drafts never did
       console.log(`   ⚠️ Status is "${transferOrder.status}", restoring source stock...`);
       const items = transferOrder.items || [];
       for (const item of items) {

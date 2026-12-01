@@ -21,7 +21,13 @@ const transferOrderSchema = new mongoose.Schema(
       enum: ["draft", "in_transit", "transferred"],
       default: "draft",
     },
-    
+    // true = this order's quantities have been taken out of the source warehouse.
+    // Drafts never touch stock. No default on purpose: older orders don't have it and
+    // always had source stock deducted (even drafts), see sourceStockHeld in the controller.
+    sourceStockDeducted: {
+      type: Boolean,
+    },
+
     // Warehouse Information
     sourceWarehouse: {
       type: String,

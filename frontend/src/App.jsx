@@ -80,6 +80,7 @@ import Expenses from "./pages/Expenses.jsx";
 import IncomeExpenseReport from "./pages/IncomeExpenseReport.jsx";
 import RecordExpenses from "./pages/RecordExpenses.jsx";
 import DirectIndirectExpenses from "./pages/DirectIndirectExpenses.jsx";
+import BarcodePrinting from "./pages/BarcodePrinting.jsx";
 
 const App = () => {
   const location = useLocation();
@@ -297,6 +298,7 @@ const App = () => {
           <Route path="/inventory/store-orders/new" element={currentuser ? <StoreOrderCreate /> : <Navigate to="/login" />} />
           <Route path="/inventory/store-orders/:id" element={currentuser ? <StoreOrderView /> : <Navigate to="/login" />} />
           <Route path="/inventory/store-orders/:id/edit" element={currentuser ? <StoreOrderCreate /> : <Navigate to="/login" />} />
+          <Route path="/inventory/barcode-printing" element={currentuser ? <BarcodePrinting /> : <Navigate to="/login" />} />
           <Route path="/sales/customers" element={currentuser ? <Customers /> : <Navigate to="/login" />} />
           <Route path="/sales/customers/new" element={currentuser ? <CustomerCreate /> : <Navigate to="/login" />} />
           <Route path="/sales/orders" element={currentuser ? <SalesOrders /> : <Navigate to="/login" />} />

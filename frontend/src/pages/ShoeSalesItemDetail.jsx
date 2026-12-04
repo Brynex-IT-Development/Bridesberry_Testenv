@@ -23,6 +23,7 @@ import {
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import { getActiveStores } from "../utils/storeService.js";
+import { EcommerceStockCard } from "../components/EcommerceStock";
 import ImageUpload from "../components/ImageUpload";
 import AttachmentDisplay from "../components/AttachmentDisplay";
 import useSidebar from "../hooks/useSidebar";
@@ -1649,6 +1650,14 @@ const ShoeSalesItemDetail = () => {
                       </button>
                     </div>
                   )}
+
+                  {/* E-commerce */}
+                  <EcommerceStockCard
+                    warehouseStocks={item.warehouseStocks}
+                    isActive={item.isActive !== false}
+                    canManage={user?.power === 'admin' || user?.power === 'warehouse'}
+                    onManage={() => navigate(`/shoe-sales/items/${itemId}/stocks?type=${stockType}&focus=ecommerce`)}
+                  />
 
                   {/* Warehouses Table */}
                   {allWarehouses.length > 0 || warehouseStocks.length > 0 ? (

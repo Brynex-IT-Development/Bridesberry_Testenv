@@ -31,6 +31,7 @@ import ManufacturerRoutes from "./route/ManufacturerRoutes.js";
 import BrandRoutes from "./route/BrandRoutes.js";
 import ExpenseTargetRoutes from "./route/ExpenseTargetRoutes.js";
 import PublicProductRoutes from "./route/PublicProductRoutes.js";
+import EcommerceStockRoutes from "./route/EcommerceStockRoutes.js";
 import setupSwagger   from "./swagger.js";
 
 const env     = process.env.NODE_ENV || "development";
@@ -133,6 +134,7 @@ app.use("/api/reports/inventory", InventoryReportRoutes);
 app.use("/api",     ReorderAlertRoutes);
 app.use("/api",     ManufacturerRoutes);
 app.use("/api",     BrandRoutes);
+app.use("/api",     EcommerceStockRoutes);
 app.use("/api/expense-targets", ExpenseTargetRoutes);
 
 // Test route to verify server is running

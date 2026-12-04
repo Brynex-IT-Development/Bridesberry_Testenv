@@ -1,12 +1,22 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Edit, X, Building2, ChevronDown, Package } from "lucide-react";
+import { ArrowLeft, Edit, X, Building2, ChevronDown, Package, Globe } from "lucide-react";
 import Header from "../components/Header";
 import ImageUpload from "../components/ImageUpload";
 import AttachmentDisplay from "../components/AttachmentDisplay";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
+import {
+  ECOMMERCE_STATUS,
+  findEcommerceRow,
+  ecommerceQuantity,
+  ecommerceOnHand,
+  ecommerceStatus,
+  isValidEcommerceQuantity,
+  saveEcommerceStock,
+} from "../utils/ecommerce";
+import { EcommerceStatusBadge } from "../components/EcommerceStock";
 
 // All warehouses/stores in the system - restricted to Warehouse and Brides Berry
 const ALL_WAREHOUSES = [
@@ -36,6 +46,13 @@ const ShoeSalesItemGroupDetail = () => {
   const [savingStock, setSavingStock] = useState(false);
   const [allWarehouses, setAllWarehouses] = useState([]);
   const moreMenuRef = useRef(null);
+  // E-commerce stock popup
+  const [showEcomModal, setShowEcomModal] = useState(false);
+  const [ecomDraft, setEcomDraft] = useState({});
+  const [ecomBulkQty, setEcomBulkQty] = useState("");
+  const [ecomError, setEcomError] = useState("");
+  const [savingEcom, setSavingEcom] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -129,7 +146,7 @@ const ShoeSalesItemGroupDetail = () => {
     if (id) {
       fetchItemGroup();
     }
-  }, [id, userWarehouse, isAdmin]);
+  }, [id, userWarehouse, isAdmin, reloadKey]);
 
   const handleMarkAsInactive = async () => {
     try {
@@ -230,6 +247,100 @@ const ShoeSalesItemGroupDetail = () => {
   // Get items from the item group (saved items from database) - filter out inactive items
   const allItems = itemGroup.items && Array.isArray(itemGroup.items) ? itemGroup.items : [];
   const items = allItems.filter(item => item.isActive !== false);
+
+  // ---- E-commerce stock ----
+  // Same permission as the item stock pages
+  const canManageStock = user?.power === "admin" || user?.power === "warehouse";
+  const groupActive = itemGroup.isActive !== false;
+  const variantKey = (item) => String(item._id || item.id);
+
+  const ecommerceSummary = items.reduce((acc, item) => {
+    const row = findEcommerceRow(item.warehouseStocks);
+    if (!row) {
+      acc.notListed += 1;
+      return acc;
+    }
+    const qty = ecommerceQuantity(row);
+    acc.units += qty;
+    if (qty > 0) acc.live += 1;
+    else acc.outOfStock += 1;
+    return acc;
+  }, { units: 0, live: 0, outOfStock: 0, notListed: 0 });
+
+  const openEcommerceModal = () => {
+    const draft = {};
+    items.forEach(item => {
+      const row = findEcommerceRow(item.warehouseStocks);
+      draft[variantKey(item)] = row ? String(ecommerceOnHand(row)) : "";
+    });
+    setEcomDraft(draft);
+    setEcomBulkQty("");
+    setEcomError("");
+    setShowEcomModal(true);
+  };
+
+  const applyEcomBulkQty = () => {
+    if (!isValidEcommerceQuantity(ecomBulkQty)) {
+      setEcomError("Enter a whole number, 0 or more, to apply to every item.");
+      return;
+    }
+    setEcomError("");
+    setEcomDraft(Object.fromEntries(items.map(item => [variantKey(item), ecomBulkQty.trim()])));
+  };
+
+  const handleSaveEcommerceStock = async () => {
+    const updates = [];
+    for (const item of items) {
+      const key = variantKey(item);
+      const value = (ecomDraft[key] ?? "").toString().trim();
+      const row = findEcommerceRow(item.warehouseStocks);
+      // Blank keeps an item that is not on the website off it; blank on a listed item sets 0
+      if (value === "" && !row) continue;
+      if (value !== "" && !isValidEcommerceQuantity(value)) {
+        setEcomError(`Quantity for ${item.name || item.sku || "an item"} must be a whole number, 0 or more.`);
+        return;
+      }
+      const qty = value === "" ? 0 : parseInt(value, 10);
+      if (row && ecommerceOnHand(row) === qty && ecommerceQuantity(row) === qty) continue;
+      updates.push({ itemGroupId: id, itemId: key, quantity: qty });
+    }
+
+    if (updates.length === 0) {
+      setShowEcomModal(false);
+      return;
+    }
+
+    try {
+      setSavingEcom(true);
+      setEcomError("");
+      const result = await saveEcommerceStock(updates);
+      setReloadKey(k => k + 1);
+      if (result?.failed?.length) {
+        setEcomError(`${result.failed.length} item(s) could not be updated. The others were saved.`);
+        return;
+      }
+      setShowEcomModal(false);
+    } catch (error) {
+      console.error("Error saving e-commerce stock:", error);
+      setEcomError(error.message || "Failed to save e-commerce stock. Please try again.");
+    } finally {
+      setSavingEcom(false);
+    }
+  };
+
+  const renderEcommerceCell = (item) => {
+    const row = findEcommerceRow(item.warehouseStocks);
+    if (!row) {
+      return <span className="text-[11px] font-semibold text-[#9CA3AF]">Not listed</span>;
+    }
+    const status = ECOMMERCE_STATUS[ecommerceStatus(item.warehouseStocks, groupActive && item.isActive !== false)];
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#111827]" title={status.label}>
+        <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`} />
+        {ecommerceQuantity(row)}
+      </span>
+    );
+  };
 
   // Calculate stock totals from items - sum of all item stocks
   // Example: If 9 items each have 10 stock, total = 90
@@ -793,13 +904,24 @@ const ShoeSalesItemGroupDetail = () => {
                       {items.length}
                     </span>
                   </div>
-                  <button
-                    onClick={() => setShowOpeningStockModal(true)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-none border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] shadow-xs transition-colors cursor-pointer"
-                  >
-                    <Building2 size={13} className="text-[#111827]" />
-                    <span>Opening Stock</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {canManageStock && (
+                      <button
+                        onClick={openEcommerceModal}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-none border border-[#DDD6FE] bg-[#F5F3FF] hover:bg-[#EDE9FE] text-xs font-bold uppercase tracking-wider text-[#6D28D9] shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Globe size={13} />
+                        <span>E-commerce Stock</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setShowOpeningStockModal(true)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-none border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Building2 size={13} className="text-[#111827]" />
+                      <span>Opening Stock</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-[#E5E7EB]">
@@ -821,6 +943,9 @@ const ShoeSalesItemGroupDetail = () => {
                         </th>
                         <th className="px-6 py-3.5 text-left text-[11px] font-bold uppercase tracking-wider border-r border-[#333333]">
                           Stock on Hand
+                        </th>
+                        <th className="px-6 py-3.5 text-left text-[11px] font-bold uppercase tracking-wider border-r border-[#333333]">
+                          E-commerce
                         </th>
                         <th className="px-6 py-3.5 text-left text-[11px] font-bold uppercase tracking-wider border-r border-[#333333]">
                           Reorder Point
@@ -875,6 +1000,7 @@ const ShoeSalesItemGroupDetail = () => {
                               ₹{parseFloat(item.mrp) > 0 ? parseFloat(item.mrp).toFixed(2) : (parseFloat(item.sellingPrice) || 0).toFixed(2)}
                             </td>
                             <td className="px-6 py-4 text-xs font-mono font-bold text-[#111827]">{Math.round(itemStock)}</td>
+                            <td className="px-6 py-4">{renderEcommerceCell(item)}</td>
                             <td className="px-6 py-4 text-xs font-mono text-[#6B7280]">{item.reorderPoint || "—"}</td>
                             {isAdmin && (
                               <td className="px-6 py-4 text-right">
@@ -984,9 +1110,178 @@ const ShoeSalesItemGroupDetail = () => {
                 </div>
               </div>
             </div>
+
+            {/* E-commerce Card */}
+            <div className="bg-white border border-[#E5E7EB] rounded-none shadow-xs overflow-hidden">
+              <div className="bg-[#F5F3FF] px-6 py-6 border-b border-[#E5E7EB]">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <Globe size={16} className="text-[#8B5CF6]" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">
+                      E-commerce
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-bold text-[#6B7280] bg-white px-2 py-0.5 border border-[#E5E7EB] uppercase">
+                    Website stock
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <p className="text-4xl font-extrabold text-[#111827] font-mono leading-none">
+                    {Math.round(ecommerceSummary.units)}
+                  </p>
+                  <span className="text-xs font-bold text-[#6B7280] uppercase tracking-wider">
+                    Units online
+                  </span>
+                </div>
+              </div>
+              <div className="p-6 bg-white space-y-2.5">
+                {[
+                  { label: "Live on website", value: ecommerceSummary.live, dot: ECOMMERCE_STATUS.live.dot },
+                  { label: "Out of stock online", value: ecommerceSummary.outOfStock, dot: ECOMMERCE_STATUS.out_of_stock.dot },
+                  { label: "Not on website", value: ecommerceSummary.notListed, dot: ECOMMERCE_STATUS.not_listed.dot },
+                ].map(({ label, value, dot }) => (
+                  <div key={label} className="flex items-center justify-between py-2 px-3.5 bg-[#F9FAFB] border border-[#E5E7EB] rounded-none">
+                    <div className="flex items-center gap-2.5">
+                      <div className={`w-2 h-2 rounded-full ${dot}`}></div>
+                      <span className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">{label}</span>
+                    </div>
+                    <span className="text-sm font-bold font-mono text-[#111827]">{value}</span>
+                  </div>
+                ))}
+                {!groupActive && (
+                  <p className="text-[11px] font-semibold text-amber-700">
+                    This group is inactive, so its items are hidden on the website.
+                  </p>
+                )}
+                {canManageStock && items.length > 0 && (
+                  <button
+                    onClick={openEcommerceModal}
+                    className="mt-2 w-full inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-none bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-bold uppercase tracking-wider text-white transition-colors cursor-pointer"
+                  >
+                    <Globe size={13} />
+                    <span>Set E-commerce Stock</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* E-commerce Stock Modal */}
+      {showEcomModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 py-8 overflow-y-auto">
+          <div className="relative w-full max-w-3xl bg-white rounded-none border border-[#E5E7EB] shadow-2xl my-8">
+            <div className="sticky top-0 bg-white border-b border-[#E5E7EB] px-6 py-4 flex items-start justify-between gap-4 z-10">
+              <div className="flex items-start gap-2.5">
+                <Globe size={16} className="text-[#8B5CF6] mt-0.5" />
+                <div>
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[#111827]">E-commerce Stock</h2>
+                  <p className="text-[11px] text-[#6B7280] mt-0.5">
+                    Units the website can sell. Separate from Warehouse and Brides Berry stock; website orders take from here.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowEcomModal(false)}
+                disabled={savingEcom}
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center border border-[#E5E7EB] text-[#6B7280] hover:bg-[#F3F4F6] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] flex flex-wrap items-center gap-2">
+              <label htmlFor="ecom-bulk-qty" className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">Set all to</label>
+              <input
+                id="ecom-bulk-qty"
+                type="number"
+                min="0"
+                step="1"
+                inputMode="numeric"
+                value={ecomBulkQty}
+                onChange={(e) => setEcomBulkQty(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") applyEcomBulkQty(); }}
+                className="w-24 px-2.5 py-1.5 border border-[#E5E7EB] rounded-none text-xs font-bold font-mono bg-white focus:outline-none focus:border-[#8B5CF6]"
+              />
+              <button
+                onClick={applyEcomBulkQty}
+                className="h-8 px-3 rounded-none border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] transition-colors cursor-pointer"
+              >
+                Apply
+              </button>
+              <span className="text-[11px] text-[#6B7280] ml-auto">Leave blank to keep an item off the website.</span>
+            </div>
+
+            <div className="px-6 py-4 max-h-[calc(100vh-320px)] overflow-y-auto">
+              <div className="border border-[#E5E7EB] rounded-none overflow-hidden">
+                <table className="min-w-full divide-y divide-[#E5E7EB]">
+                  <thead className="bg-[#1e1e1e] text-white sticky top-0 z-10">
+                    <tr>
+                      <th className="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider border-r border-[#333333]">Item</th>
+                      <th className="px-4 py-3 text-left text-[11px] font-bold uppercase tracking-wider border-r border-[#333333]">Status</th>
+                      <th className="px-4 py-3 text-right text-[11px] font-bold uppercase tracking-wider border-r border-[#333333]">Online Now</th>
+                      <th className="px-4 py-3 text-right text-[11px] font-bold uppercase tracking-wider">New Quantity</th>
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-[#E5E7EB]">
+                    {items.map((item) => {
+                      const key = variantKey(item);
+                      const row = findEcommerceRow(item.warehouseStocks);
+                      return (
+                        <tr key={key} className="hover:bg-[#F9FAFB]">
+                          <td className="px-4 py-2.5">
+                            <p className="text-xs font-bold text-[#111827] uppercase">{item.name || "Unnamed Item"}</p>
+                            <p className="text-[11px] font-mono text-[#6B7280]">[{item.sku || "N/A"}]</p>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <EcommerceStatusBadge status={ecommerceStatus(item.warehouseStocks, groupActive && item.isActive !== false)} />
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-xs font-mono font-bold text-[#111827]">
+                            {row ? ecommerceQuantity(row) : "—"}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              inputMode="numeric"
+                              value={ecomDraft[key] ?? ""}
+                              onChange={(e) => setEcomDraft(prev => ({ ...prev, [key]: e.target.value }))}
+                              placeholder={row ? "0" : "Not listed"}
+                              className="w-28 px-2.5 py-1.5 border border-[#E5E7EB] rounded-none text-xs font-bold font-mono text-right bg-white focus:outline-none focus:border-[#8B5CF6]"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {ecomError && (
+                <p className="mt-3 px-3 py-2 border border-red-200 bg-red-50 text-xs font-semibold text-red-700">{ecomError}</p>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-[#E5E7EB] bg-[#F9FAFB] flex items-center justify-end gap-3">
+              <button
+                onClick={() => setShowEcomModal(false)}
+                disabled={savingEcom}
+                className="h-9 px-4 rounded-none border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSaveEcommerceStock}
+                disabled={savingEcom}
+                className="h-9 px-4 rounded-none bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-bold uppercase tracking-wider text-white transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {savingEcom ? "Saving..." : "Save E-commerce Stock"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete Confirmation Modal */}
       {showDeleteModal && (

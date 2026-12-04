@@ -7,6 +7,7 @@ import AttachmentDisplay from "../components/AttachmentDisplay";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
 import { getActiveStores, isAllowedStoreNameOrCode } from "../utils/storeService.js";
+import { EcommerceStockCard } from "../components/EcommerceStock";
 
 // Warehouse name mapping: actual names from API -> display names for Stocks page
 const WAREHOUSE_NAME_MAPPING = {
@@ -1541,6 +1542,15 @@ const ShoeSalesItemDetailFromGroup = () => {
                     </button>
                   </div>
                 </div>
+
+                {/* E-commerce */}
+                <EcommerceStockCard
+                  warehouseStocks={item.warehouseStocks}
+                  isActive={itemGroup.isActive !== false && item.isActive !== false}
+                  canManage={user?.power === 'admin' || user?.power === 'warehouse'}
+                  onManage={() => navigate(`/shoe-sales/item-groups/${id}/items/${itemId}/stocks?type=${stockType}&focus=ecommerce`)}
+                  className="rounded-none"
+                />
 
                 {/* Warehouses Table */}
                 {allWarehouses.length > 0 || warehouseStocks.length > 0 ? (

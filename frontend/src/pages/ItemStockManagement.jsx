@@ -1,9 +1,18 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useEnterToSave } from "../hooks/useEnterToSave";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
-import { X, Trash2, Plus, Copy, Package, Store, Check, ArrowLeft, Layers } from "lucide-react";
+import { X, Trash2, Plus, Copy, Package, Store, Check, ArrowLeft, Layers, Globe } from "lucide-react";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
+import {
+  ECOMMERCE_WAREHOUSE,
+  findEcommerceRow,
+  ecommerceQuantity,
+  ecommerceOnHand,
+  ecommerceStatus,
+  isValidEcommerceQuantity,
+} from "../utils/ecommerce";
+import { EcommerceStatusBadge } from "../components/EcommerceStock";
 
 // Warehouse names for the dropdown - restricted to Warehouse and Brides Berry
 const WAREHOUSES = [
@@ -25,6 +34,16 @@ const ItemStockManagement = () => {
     { warehouse: "", openingStock: "0", openingStockValue: "0", physicalOpeningStock: "0" }
   ]);
   const [warehouses, setWarehouses] = useState([]);
+  // Website quantity ("" = not on the website)
+  const [ecomQty, setEcomQty] = useState("");
+  const ecomInputRef = useRef(null);
+  const ecomFocusedRef = useRef(false);
+  const focusEcommerce = searchParams.get("focus") === "ecommerce";
+
+  const loadEcommerceQty = (stocks) => {
+    const row = findEcommerceRow(stocks);
+    setEcomQty(row ? String(ecommerceOnHand(row)) : "");
+  };
   
   // Set warehouses to the specified list
   useEffect(() => {
@@ -56,6 +75,7 @@ const ItemStockManagement = () => {
           const foundItem = data.items.find(i => (i._id || i.id) === itemId);
           if (foundItem) {
             setItem(foundItem);
+            loadEcommerceQty(foundItem.warehouseStocks);
             // Load existing warehouse stocks if available
             if (foundItem.warehouseStocks && Array.isArray(foundItem.warehouseStocks) && foundItem.warehouseStocks.length > 0) {
               const existingRows = foundItem.warehouseStocks
@@ -112,6 +132,7 @@ const ItemStockManagement = () => {
               const foundItem = data.items.find(i => (i._id || i.id) === itemId);
               if (foundItem) {
                 setItem(foundItem);
+                loadEcommerceQty(foundItem.warehouseStocks);
                 if (foundItem.warehouseStocks && Array.isArray(foundItem.warehouseStocks) && foundItem.warehouseStocks.length > 0) {
                   const existingRows = foundItem.warehouseStocks
                     .filter(stock => stock.warehouse && WAREHOUSES.includes(stock.warehouse))
@@ -144,6 +165,14 @@ const ItemStockManagement = () => {
     };
   }, [id, itemId, item]);
 
+  // Opened from "Add to E-commerce": scroll to the e-commerce section once
+  useEffect(() => {
+    if (!focusEcommerce || !item || ecomFocusedRef.current) return;
+    ecomFocusedRef.current = true;
+    document.getElementById("ecommerce-stock")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    ecomInputRef.current?.focus({ preventScroll: true });
+  }, [focusEcommerce, item]);
+
   const handleAddRow = () => {
     setStockRows([...stockRows, { warehouse: "", openingStock: "0", openingStockValue: "0", physicalOpeningStock: "0" }]);
   };
@@ -173,14 +202,21 @@ const ItemStockManagement = () => {
 
   // Quick calculations for stats bar
   const totalStock = useMemo(() => {
-    return stockRows.reduce((sum, r) => sum + (parseFloat(r.openingStock) || 0), 0);
-  }, [stockRows]);
+    const storeTotal = stockRows.reduce((sum, r) => sum + (parseFloat(r.openingStock) || 0), 0);
+    return storeTotal + (parseFloat(ecomQty) || 0);
+  }, [stockRows, ecomQty]);
 
   const configuredBranchesCount = useMemo(() => {
-    return stockRows.filter(r => r.warehouse && r.warehouse.trim() !== "").length;
-  }, [stockRows]);
+    const storeCount = stockRows.filter(r => r.warehouse && r.warehouse.trim() !== "").length;
+    return storeCount + (ecomQty.toString().trim() !== "" ? 1 : 0);
+  }, [stockRows, ecomQty]);
 
   const handleSave = async () => {
+    const ecomInput = ecomQty.toString().trim();
+    if (ecomInput !== "" && !isValidEcommerceQuantity(ecomInput)) {
+      alert("E-commerce quantity must be a whole number, 0 or more.");
+      return;
+    }
     try {
       setLoading(true);
       const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
@@ -212,6 +248,13 @@ const ItemStockManagement = () => {
       stockRows
         .filter(row => row.warehouse && row.warehouse.trim() !== "")
         .forEach(row => setStock(row.warehouse, parseFloat(row.openingStock) || 0));
+
+      // E-commerce stock. Blank keeps an item that is not on the website off it;
+      // blank on an item already on the website sets it to 0.
+      const savedEcomRow = findEcommerceRow(item?.warehouseStocks);
+      if (ecomInput !== "" || savedEcomRow) {
+        setStock(savedEcomRow?.warehouse || ECOMMERCE_WAREHOUSE, ecomInput === "" ? 0 : parseInt(ecomInput, 10));
+      }
 
       // Keep zero-stock entries: an empty list makes the backend restore the old stock
       const stockData = Array.from(byWarehouse.values());
@@ -302,6 +345,9 @@ const ItemStockManagement = () => {
     );
   }
 
+  const savedEcomRow = findEcommerceRow(item.warehouseStocks);
+  const isItemActive = itemGroup.isActive !== false && item.isActive !== false;
+
   return (
     <div className={`transition-all duration-300 p-6 md:p-8 bg-[#f8fafc] min-h-screen ${isSidebarOpen ? 'ml-64' : 'ml-0'}`}>
       <div className="max-w-4xl mx-auto space-y-6">
@@ -354,7 +400,7 @@ const ItemStockManagement = () => {
             <div className="bg-white rounded-xl p-3.5 border border-slate-200/70 shadow-2xs flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Configured Locations</p>
-                <p className="text-lg font-bold text-slate-900 mt-0.5">{configuredBranchesCount} / {warehouses.length}</p>
+                <p className="text-lg font-bold text-slate-900 mt-0.5">{configuredBranchesCount} / {WAREHOUSES.length + 1}</p>
               </div>
               <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
                 <Store size={16} />
@@ -465,6 +511,47 @@ const ItemStockManagement = () => {
                 <Plus size={16} className="text-slate-500" />
                 <span>Add Store Row</span>
               </button>
+            </div>
+
+            {/* E-commerce Stock */}
+            <div id="ecommerce-stock" className="mt-8 rounded-xl border border-violet-200 bg-violet-50/40 p-5 sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 shrink-0 rounded-xl bg-violet-600 text-white flex items-center justify-center shadow-xs">
+                    <Globe size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">E-commerce Stock</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Units the website can sell. Kept separate from the store stock above; website orders take from here.
+                    </p>
+                  </div>
+                </div>
+                <EcommerceStatusBadge status={ecommerceStatus(item.warehouseStocks, isItemActive)} className="rounded-md" />
+              </div>
+              <div className="mt-5 flex flex-wrap items-end gap-x-6 gap-y-3">
+                <label className="block w-full sm:w-56">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1.5">Quantity for website</span>
+                  <input
+                    ref={ecomInputRef}
+                    type="number"
+                    min="0"
+                    step="1"
+                    inputMode="numeric"
+                    value={ecomQty}
+                    onChange={(e) => setEcomQty(e.target.value)}
+                    placeholder={savedEcomRow ? "0" : "Not on website"}
+                    className="w-full rounded-xl border border-violet-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:border-violet-400 focus:outline-none focus:ring-3 focus:ring-violet-100 transition-all shadow-2xs"
+                  />
+                </label>
+                <p className="text-xs text-slate-500 pb-3">
+                  {savedEcomRow ? (
+                    <>On website now: <strong className="text-slate-800">{ecommerceQuantity(savedEcomRow)}</strong> units</>
+                  ) : (
+                    "Not on the website yet. Enter a quantity to list it, or leave blank to keep it off."
+                  )}
+                </p>
+              </div>
             </div>
 
             {/* Footer Actions */}

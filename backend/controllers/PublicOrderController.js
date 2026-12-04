@@ -1,6 +1,6 @@
 // backend/controllers/PublicOrderController.js
 // Accepts paid orders from the external storefront (payment taken via PhonePe).
-// Each order becomes a SalesInvoice, reduces stock in the single warehouse,
+// Each order becomes a SalesInvoice, reduces the website's own stock (WEB_SETTINGS.warehouse),
 // and posts the same financial transaction a POS sale would.
 import ShoeItem from "../model/ShoeItem.js";
 import ItemGroup from "../model/ItemGroup.js";
@@ -10,8 +10,10 @@ import { updateStockOnInvoiceCreate, reverseStockOnInvoiceDelete } from "../util
 import { createFinancialTransaction } from "./SalesInvoiceController.js";
 
 // Web store settings. Fixed in code, so no environment variables are needed.
+// The website has its own stock location, separate from the Brides Berry store.
+// Keep in sync with ECOMMERCE_WAREHOUSE in frontend/src/utils/ecommerce.js.
 const WEB_SETTINGS = Object.freeze({
-  warehouse: "Brides Berry",   // stock is deducted from and shown for this warehouse
+  warehouse: "E-commerce",     // stock is deducted from and shown for this location
   branch: "Bridesberry",       // web branch on the invoice
   locCode: "155",              // location code used for the financial transaction
   userId: "store front",       // user recorded on the invoice
@@ -62,8 +64,8 @@ const findBySku = async (sku) => {
   };
 };
 
-// Sellable quantity in the given warehouse (availableForSale, else stockOnHand).
-const findWarehouseStock = (warehouseStocks, warehouse) => {
+// The stock row for the given warehouse (trimmed, case-insensitive name match).
+export const findWarehouseStock = (warehouseStocks, warehouse) => {
   const target = warehouse.trim().toLowerCase();
   return (warehouseStocks || []).find(
     (s) => (s.warehouse || "").toString().trim().toLowerCase() === target

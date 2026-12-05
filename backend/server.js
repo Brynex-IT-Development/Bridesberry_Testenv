@@ -31,6 +31,7 @@ import ManufacturerRoutes from "./route/ManufacturerRoutes.js";
 import BrandRoutes from "./route/BrandRoutes.js";
 import ExpenseTargetRoutes from "./route/ExpenseTargetRoutes.js";
 import PublicProductRoutes from "./route/PublicProductRoutes.js";
+import ProductCodeRoutes from "./route/ProductCodeRoutes.js";
 import setupSwagger   from "./swagger.js";
 
 const env     = process.env.NODE_ENV || "development";
@@ -118,6 +119,7 @@ app.use("/api",     ItemGroupRoutes);
 app.use("/api",     AddressRoutes);
 app.use("/api",     VendorRoutes);
 app.use("/api",     BillRoutes);
+app.use("/api",     ProductCodeRoutes);
 app.use("/api",     VendorCreditRoutes);
 app.use("/api",     PurchaseOrderRoutes);
 app.use("/api",     PurchaseReceiveRoutes);

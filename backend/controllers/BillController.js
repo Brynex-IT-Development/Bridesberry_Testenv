@@ -928,6 +928,33 @@ const billEffectsApplied = (bill) =>
     : isPostedBillStatus(bill.status) || bill.status === "draft";
 
 // Create a new bill
+// Key that identifies one product on a bill line
+const billItemKey = (item) =>
+  item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
+
+// Total quantity per product across all lines of a bill. One product can be on several lines
+// (e.g. restocked twice on one bill at different costs), so quantities are added together, never overwritten.
+export const totalBillQuantitiesByProduct = (items = []) => {
+  const totals = new Map();
+  for (const item of items) {
+    const key = billItemKey(item);
+    const qty = parseFloat(item.quantity) || 0;
+    const existing = totals.get(key);
+    if (existing) {
+      existing.quantity += qty;
+    } else {
+      totals.set(key, {
+        quantity: qty,
+        itemId: item.itemId,
+        itemName: item.itemName,
+        itemGroupId: item.itemGroupId,
+        itemSku: item.itemSku,
+      });
+    }
+  }
+  return totals;
+};
+
 export const createBill = async (req, res) => {
   try {
     const billData = req.body;
@@ -1550,24 +1577,12 @@ export const updateBill = async (req, res) => {
         console.log(`📦 Bill status remains "${newStatus}" - checking for item quantity changes...`);
         console.log(`   Old items count: ${oldItems.length}, New items count: ${newItems.length}`);
         
-        // Create maps for easier comparison
-        const oldItemsMap = new Map();
-        oldItems.forEach(item => {
-          const key = item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
-          oldItemsMap.set(key, parseFloat(item.quantity) || 0);
-        });
-        
-        const newItemsMap = new Map();
-        newItems.forEach(item => {
-          const key = item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
-          newItemsMap.set(key, {
-            quantity: parseFloat(item.quantity) || 0,
-            itemId: item.itemId,
-            itemName: item.itemName,
-            itemGroupId: item.itemGroupId,
-            itemSku: item.itemSku
-          });
-        });
+        // Total quantity per product, old vs new. Lines for the same product are added together,
+        // so a product on two lines is compared by its full quantity.
+        const oldItemsMap = new Map(
+          [...totalBillQuantitiesByProduct(oldItems)].map(([key, entry]) => [key, entry.quantity])
+        );
+        const newItemsMap = totalBillQuantitiesByProduct(newItems);
         
         // Process all items - add for new/increased, subtract for removed/decreased
         for (const [key, newItemData] of newItemsMap.entries()) {
@@ -1616,10 +1631,7 @@ export const updateBill = async (req, res) => {
         for (const [key, oldQty] of oldItemsMap.entries()) {
           if (!newItemsMap.has(key) && oldQty > 0) {
             // Item was removed - subtract its quantity
-            const oldItem = oldItems.find(item => {
-              const itemKey = item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
-              return itemKey === key;
-            });
+            const oldItem = oldItems.find(item => billItemKey(item) === key);
             
             if (oldItem) {
               console.log(`   📊 Item "${oldItem.itemName || key}" was removed (qty: ${oldQty})`);

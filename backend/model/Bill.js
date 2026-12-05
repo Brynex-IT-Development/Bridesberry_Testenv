@@ -66,6 +66,11 @@ const billSchema = new mongoose.Schema(
       igstPercent: { type: Number, default: 0 },
       isInterState: { type: Boolean, default: false },
       returnable: { type: Boolean, default: false },
+      // "unique" = each piece was billed as its own item with its own SKU (qty 1 per line)
+      // "same"   = all pieces share one SKU on a single item (qty N on one line)
+      // No default on purpose: lines saved before this field existed (or created from a PO/Receive)
+      // stay empty, and the bill form treats an empty mode with qty > 1 as one product, never splitting it.
+      skuMode: { type: String },
     }],
     
     // Summary
